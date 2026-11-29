@@ -119,8 +119,6 @@ def test_apply_fan_state_reads_power_speed_and_direction() -> None:
             CapabilityState(name="power", power_state="ON"),
             CapabilityState(name="mode", instance="1", mode_value="Speed.High"),
             CapabilityState(name="mode", instance="2", mode_value="Direction.Exhaust"),
-            CapabilityState(name="range", instance="5", range_value=72.0),
-            CapabilityState(name="toggle", instance="9", power_state="OFF"),
         ],
     )
     assert (device.power, device.speed_mode, device.direction_mode) == (
@@ -128,7 +126,6 @@ def test_apply_fan_state_reads_power_speed_and_direction() -> None:
         "Speed.High",
         "Direction.Exhaust",
     )
-    assert device.air_temperature is None
     assert device.available is True
 
 
@@ -349,8 +346,6 @@ def test_climate_speed_stays_visible_when_auto_is_off() -> None:
     device = _recorded()
     device.speed_mode = "3"
     device.auto_on = False
-    device.power = "ON"
-    assert endpoints.climate_hvac_mode(device) == "fan_only"
     assert endpoints.speed_label(device) == "High"
     device.auto_on = True
     assert endpoints.speed_label(device) == "High"

@@ -109,7 +109,7 @@ class VornadoTransomClimate(VornadoTransomEntity, ClimateEntity):
         return speed_label(self.device)
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
-        """Cool enables auto. Fan only runs the fan with auto off. Off powers it off."""
+        """Cool sets power on and auto on. Fan only sets auto off and power on. Off sets both off."""
         try:
             intent = climate_intent(str(hvac_mode))
         except CommandRejected as err:
@@ -125,7 +125,7 @@ class VornadoTransomClimate(VornadoTransomEntity, ClimateEntity):
         await self.async_set_hvac_mode(HVACMode.OFF)
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
-        """Set the auto climate target temperature."""
+        """Set the target temperature. An HVAC mode in the same call is applied too."""
         temperature = kwargs.get(ATTR_TEMPERATURE)
         if temperature is None:
             raise HomeAssistantError("No temperature provided")

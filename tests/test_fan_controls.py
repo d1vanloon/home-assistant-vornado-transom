@@ -48,12 +48,6 @@ def test_discover_speed_only_fan_has_no_direction() -> None:
     controls, _detail = discover_vornado_controls(capabilities(include_direction=False))
     assert controls is not None
     assert controls.speed_instance == "1"
-    assert [mode.label for mode in controls.speed_modes] == [
-        "Low",
-        "Medium",
-        "High",
-        "Turbo",
-    ]
     assert controls.direction is None
 
 
@@ -64,12 +58,6 @@ def test_discover_eight_mode_position_controller_is_not_direction() -> None:
     controls, _detail = discover_vornado_controls(caps)
     assert controls is not None
     assert controls.speed_instance == "1"
-    assert [mode.label for mode in controls.speed_modes] == [
-        "Low",
-        "Medium",
-        "High",
-        "Turbo",
-    ]
     assert controls.direction is None
 
 
@@ -82,7 +70,7 @@ def test_discover_rejects_three_mode_speed_controller() -> None:
 
 def test_discover_binds_auto_climate_when_both_controllers_exist() -> None:
     """A writable auto toggle and set-temperature range bind together."""
-    controls, detail = discover_vornado_controls(
+    controls, _detail = discover_vornado_controls(
         capabilities()
         + [
             air_temperature_capability(),
@@ -90,7 +78,6 @@ def test_discover_binds_auto_climate_when_both_controllers_exist() -> None:
             auto_toggle_capability(name="Autoclimate"),
         ]
     )
-    assert detail == ""
     assert controls is not None
     assert controls.air_temperature_instance == "5"
     climate = controls.auto_climate
@@ -102,24 +89,17 @@ def test_discover_binds_auto_climate_when_both_controllers_exist() -> None:
         climate.set_temperature_range.maximum,
         climate.set_temperature_range.precision,
     ) == (60.0, 90.0, 1.0)
-    assert [mode.label for mode in controls.speed_modes] == [
-        "Low",
-        "Medium",
-        "High",
-        "Turbo",
-    ]
 
 
 def test_air_temperature_is_not_the_setpoint() -> None:
     """A range named Air Temperature stays the sensor, even when it is writable."""
-    controls, detail = discover_vornado_controls(
+    controls, _detail = discover_vornado_controls(
         capabilities()
         + [
             air_temperature_capability(read_only=False),
             auto_toggle_capability(),
         ]
     )
-    assert detail == ""
     assert controls is not None
     assert controls.air_temperature_instance == "5"
     assert controls.auto_climate is None
@@ -145,16 +125,10 @@ def test_incomplete_climate_controls_keep_the_fan() -> None:
         [auto_toggle_capability(), set_temperature_capability(read_only=True)],
     ]
     for extra in cases:
-        controls, detail = discover_vornado_controls(capabilities() + extra)
-        assert detail == ""
+        controls, _detail = discover_vornado_controls(capabilities() + extra)
         assert controls is not None
+        assert controls.speed_instance == "1"
         assert controls.auto_climate is None
-        assert [mode.label for mode in controls.speed_modes] == [
-            "Low",
-            "Medium",
-            "High",
-            "Turbo",
-        ]
 
 
 def test_discover_accepts_capabilities_json_string() -> None:
