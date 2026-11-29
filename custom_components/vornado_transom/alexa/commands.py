@@ -23,17 +23,17 @@ RANGE_PAYLOAD_KEY = "rangeValue"
 
 @dataclass(frozen=True)
 class TurnOn:
-    """Turn fan power on. Does not change the auto toggle."""
+    """Set power on. Does not change the auto toggle."""
 
 
 @dataclass(frozen=True)
 class TurnOff:
-    """Turn fan power off. Clears auto when it is on, so climate leaves cool."""
+    """Set power off and auto off, so the climate card leaves cool."""
 
 
 @dataclass(frozen=True)
 class SelectSpeed:
-    """Select a discovered speed label. Turns power on when it is not already on."""
+    """Set power on and select a discovered speed label."""
 
     label: str
 
@@ -47,17 +47,17 @@ class SelectDirection:
 
 @dataclass(frozen=True)
 class SetHvacCool:
-    """Turn power on and enable auto."""
+    """Set power on and auto on."""
 
 
 @dataclass(frozen=True)
 class SetHvacOff:
-    """Turn power off, and turn auto off when it is on."""
+    """Set auto off and power off."""
 
 
 @dataclass(frozen=True)
 class SetHvacFanOnly:
-    """Turn auto off and leave the fan powered on."""
+    """Set auto off and power on."""
 
 
 @dataclass(frozen=True)
@@ -69,11 +69,10 @@ class SetClimateFanMode:
 
 @dataclass(frozen=True)
 class SetTargetTemperature:
-    """Set the auto-mode target temperature.
+    """Set the target temperature.
 
-    hvac_mode is set when the climate service sent one. None and cool keep the
-    temperature-only behavior, which turns auto on. Any other mode is rejected
-    before a write.
+    hvac_mode is set when the climate service sent one. That mode is applied
+    first. Temperature alone does not change power or auto.
     """
 
     value: float
@@ -128,20 +127,16 @@ type FeatureWrite = PowerWrite | ModeWrite | ToggleWrite | RangeWrite
 
 
 class Step(StrEnum):
-    """One absolute write, in the order a policy lists it.
+    """One desired value, in the order a policy lists it.
 
-    AUTO_OFF_UNLESS_FALSE also sends when auto is unknown.
-    AUTO_OFF_ONLY_IF_TRUE does not.
-    POWER_ON and AUTO_ON always send. They do not look at the current value.
+    The step is sent when the reported value is missing or different.
+    A matching value is skipped. Auto is skipped when the fan has no auto control.
     """
 
     POWER_ON = "power_on"
     POWER_OFF = "power_off"
-    POWER_ON_UNLESS_ON = "power_on_unless_on"
-    POWER_OFF_UNLESS_OFF = "power_off_unless_off"
     AUTO_ON = "auto_on"
-    AUTO_OFF_UNLESS_FALSE = "auto_off_unless_false"
-    AUTO_OFF_ONLY_IF_TRUE = "auto_off_only_if_true"
+    AUTO_OFF = "auto_off"
     SPEED = "speed"
     DIRECTION = "direction"
     SETPOINT = "setpoint"
@@ -155,38 +150,23 @@ class WritePolicy:
     requires_climate: bool = False
     requires_direction: bool = False
     phases: frozenset[ClimatePhase] | None = None
-    target_modes: frozenset[str | None] | None = None
 
 
 _ACTIVE = frozenset({ClimatePhase.COOL, ClimatePhase.FAN_ONLY})
-_COOL_TARGET = frozenset({None, ClimatePhase.COOL})
+_OFF = (Step.AUTO_OFF, Step.POWER_OFF)
+_COOL = (Step.POWER_ON, Step.AUTO_ON)
+_FAN_ONLY = (Step.AUTO_OFF, Step.POWER_ON)
 
 _POLICY: dict[type[Intent], WritePolicy] = {
     TurnOn: WritePolicy((Step.POWER_ON,)),
-    TurnOff: WritePolicy((Step.AUTO_OFF_ONLY_IF_TRUE, Step.POWER_OFF)),
-    SelectSpeed: WritePolicy((Step.POWER_ON_UNLESS_ON, Step.SPEED)),
+    TurnOff: WritePolicy(_OFF),
+    SelectSpeed: WritePolicy((Step.POWER_ON, Step.SPEED)),
     SelectDirection: WritePolicy((Step.DIRECTION,), requires_direction=True),
-    SetHvacCool: WritePolicy(
-        (Step.POWER_ON, Step.AUTO_ON),
-        requires_climate=True,
-    ),
-    SetHvacOff: WritePolicy(
-        (Step.AUTO_OFF_ONLY_IF_TRUE, Step.POWER_OFF_UNLESS_OFF),
-        requires_climate=True,
-    ),
-    SetHvacFanOnly: WritePolicy(
-        (Step.AUTO_OFF_UNLESS_FALSE, Step.POWER_ON_UNLESS_ON),
-        requires_climate=True,
-    ),
-    SetClimateFanMode: WritePolicy(
-        (Step.POWER_ON_UNLESS_ON, Step.SPEED),
-        phases=_ACTIVE,
-    ),
-    SetTargetTemperature: WritePolicy(
-        (Step.POWER_ON, Step.AUTO_ON, Step.SETPOINT),
-        requires_climate=True,
-        target_modes=_COOL_TARGET,
-    ),
+    SetHvacCool: WritePolicy(_COOL, requires_climate=True),
+    SetHvacOff: WritePolicy(_OFF, requires_climate=True),
+    SetHvacFanOnly: WritePolicy(_FAN_ONLY, requires_climate=True),
+    SetClimateFanMode: WritePolicy((Step.SPEED,), phases=_ACTIVE),
+    SetTargetTemperature: WritePolicy((Step.SETPOINT,), requires_climate=True),
 }
 
 
@@ -206,23 +186,27 @@ def climate_intent(hvac_mode: str) -> Intent:
 
 
 def plan(device: FanDevice, intent: Intent) -> tuple[FeatureWrite, ...]:
-    """Return the absolute writes for one intent, in send order."""
+    """Return the writes for one intent, in send order.
+
+    A temperature that also names an HVAC mode applies that mode first.
+    """
+    if isinstance(intent, SetTargetTemperature) and intent.hvac_mode is not None:
+        return plan(device, climate_intent(intent.hvac_mode)) + plan(
+            device, SetTargetTemperature(intent.value)
+        )
     policy = _POLICY.get(type(intent))
     if policy is None:
         raise CommandRejected(f"Unknown intent: {intent!r}")
-    _reject_unless_allowed(device, intent, policy)
-    return _assemble(device, intent, policy)
+    _reject_unless_allowed(device, policy)
+    writes: list[FeatureWrite] = []
+    for step in policy.steps:
+        write = _step_write(device, intent, step)
+        if write is not None:
+            writes.append(write)
+    return tuple(writes)
 
 
-def _reject_unless_allowed(
-    device: FanDevice, intent: Intent, policy: WritePolicy
-) -> None:
-    if policy.target_modes is not None and isinstance(intent, SetTargetTemperature):
-        if intent.hvac_mode not in policy.target_modes:
-            raise CommandRejected(
-                "Target temperature cannot be set while HVAC mode is "
-                f"{intent.hvac_mode}"
-            )
+def _reject_unless_allowed(device: FanDevice, policy: WritePolicy) -> None:
     if policy.phases is not None and climate_phase(device) not in policy.phases:
         raise CommandRejected("Climate is off")
     if policy.requires_climate and device.controls.auto_climate is None:
@@ -294,71 +278,77 @@ def feature_request(endpoint_id: str, write: FeatureWrite) -> dict[str, Any]:
     raise TypeError(f"Unknown write: {write!r}")
 
 
-def _assemble(
-    device: FanDevice, intent: Intent, policy: WritePolicy
-) -> tuple[FeatureWrite, ...]:
-    writes: list[FeatureWrite] = []
-    for step in policy.steps:
-        write = _step_write(device, intent, step)
-        if write is not None:
-            writes.append(write)
-    return tuple(writes)
-
-
 def _step_write(
     device: FanDevice, intent: Intent, step: Step
 ) -> FeatureWrite | None:
-    climate = device.controls.auto_climate
     match step:
         case Step.POWER_ON:
-            return PowerWrite(True)
+            return _power_write(device, True)
         case Step.POWER_OFF:
-            return PowerWrite(False)
-        case Step.POWER_ON_UNLESS_ON if device.power != "ON":
-            return PowerWrite(True)
-        case Step.POWER_OFF_UNLESS_OFF if device.power != "OFF":
-            return PowerWrite(False)
+            return _power_write(device, False)
         case Step.AUTO_ON:
-            if climate is None:
-                raise CommandRejected("This fan has no auto climate")
-            return ToggleWrite(climate.toggle_instance, True)
-        case Step.AUTO_OFF_UNLESS_FALSE if device.auto_on is not False:
-            if climate is None:
-                raise CommandRejected("This fan has no auto climate")
-            return ToggleWrite(climate.toggle_instance, False)
-        case Step.AUTO_OFF_ONLY_IF_TRUE if (
-            device.auto_on is True and climate is not None
-        ):
-            return ToggleWrite(climate.toggle_instance, False)
-        case Step.SPEED if isinstance(intent, (SelectSpeed, SetClimateFanMode)):
-            binding = next(
-                (
-                    mode
-                    for mode in device.controls.speed_modes
-                    if mode.label == intent.label
-                ),
-                None,
-            )
-            if binding is None:
-                raise CommandRejected(f"Invalid preset mode: {intent.label}")
-            return ModeWrite(binding.instance, binding.alexa_mode)
-        case Step.DIRECTION if isinstance(intent, SelectDirection):
-            direction = device.controls.direction
-            if direction is None:
-                raise CommandRejected("This fan does not support airflow direction")
-            binding = (
-                direction.exhaust_mode if intent.reverse else direction.direct_mode
-            )
-            return ModeWrite(binding.instance, binding.alexa_mode)
-        case Step.SETPOINT if isinstance(intent, SetTargetTemperature):
-            if climate is None:
-                raise CommandRejected("This fan has no auto climate")
-            number = _setpoint(intent.value, climate.set_temperature_range)
-            if number is None:
-                raise CommandRejected(f"Invalid target temperature: {intent.value}")
-            return RangeWrite(climate.set_temperature_instance, number)
-        case _:
-            return None
+            return _auto_write(device, True)
+        case Step.AUTO_OFF:
+            return _auto_write(device, False)
+        case Step.SPEED:
+            return _speed_write(device, intent)
+        case Step.DIRECTION:
+            return _direction_write(device, intent)
+        case Step.SETPOINT:
+            return _range_write(device, intent)
+
+
+def _power_write(device: FanDevice, on: bool) -> PowerWrite | None:
+    if device.power == ("ON" if on else "OFF"):
+        return None
+    return PowerWrite(on)
+
+
+def _auto_write(device: FanDevice, on: bool) -> ToggleWrite | None:
+    climate = device.controls.auto_climate
+    if climate is None or device.auto_on is on:
+        return None
+    return ToggleWrite(climate.toggle_instance, on)
+
+
+def _speed_write(device: FanDevice, intent: Intent) -> ModeWrite | None:
+    if not isinstance(intent, (SelectSpeed, SetClimateFanMode)):
+        return None
+    binding = next(
+        (mode for mode in device.controls.speed_modes if mode.label == intent.label),
+        None,
+    )
+    if binding is None:
+        raise CommandRejected(f"Invalid preset mode: {intent.label}")
+    if device.speed_mode == binding.alexa_mode:
+        return None
+    return ModeWrite(binding.instance, binding.alexa_mode)
+
+
+def _direction_write(device: FanDevice, intent: Intent) -> ModeWrite | None:
+    if not isinstance(intent, SelectDirection):
+        return None
+    direction = device.controls.direction
+    if direction is None:
+        return None
+    binding = direction.exhaust_mode if intent.reverse else direction.direct_mode
+    if device.direction_mode == binding.alexa_mode:
+        return None
+    return ModeWrite(binding.instance, binding.alexa_mode)
+
+
+def _range_write(device: FanDevice, intent: Intent) -> RangeWrite | None:
+    if not isinstance(intent, SetTargetTemperature):
+        return None
+    climate = device.controls.auto_climate
+    if climate is None:
+        return None
+    number = _setpoint(intent.value, climate.set_temperature_range)
+    if number is None:
+        raise CommandRejected(f"Invalid target temperature: {intent.value}")
+    if device.target_temperature == number:
+        return None
+    return RangeWrite(climate.set_temperature_instance, number)
 
 
 def quantize_setpoint(value: float, span: TemperatureRange) -> float | None:
